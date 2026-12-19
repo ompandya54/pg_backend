@@ -106,7 +106,7 @@ export async function ensureLicense(user, { deviceHash, shopName } = {}) {
         server_seen_at: now,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true, projection: MERCHANT_LICENSE_FIELDS }
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, projection: MERCHANT_LICENSE_FIELDS }
   ).lean();
 }
 
@@ -141,13 +141,15 @@ export async function ping(user, body) {
   }
 
   let lic = await UserLicense.findOneAndUpdate({ userId: user._id }, [{ $set: set }], {
-    new: true,
+    updatePipeline: true,
+    returnDocument: "after",
     projection: "is_active subscription_expires_at plan_type",
   }).lean();
   if (!lic) {
     await ensureLicense(user, { deviceHash: input.device_hash });
     lic = await UserLicense.findOneAndUpdate({ userId: user._id }, [{ $set: set }], {
-      new: true,
+      updatePipeline: true,
+      returnDocument: "after",
       projection: "is_active subscription_expires_at plan_type",
     }).lean();
   }
@@ -174,7 +176,7 @@ export async function updateProfile(user, body) {
   const lic = await UserLicense.findOneAndUpdate(
     { userId: user._id },
     { $set: update },
-    { new: true, projection: MERCHANT_LICENSE_FIELDS }
+    { returnDocument: "after", projection: MERCHANT_LICENSE_FIELDS }
   ).lean();
   return toMerchantDto(lic);
 }
@@ -191,7 +193,7 @@ export async function requestDeletion(user, body) {
         $set: { deletion_requested_at: now, deletion_scheduled_for: scheduled, deletion_reason: reason },
         $push: { audit_log: { message: `Deletion requested (scheduled ${scheduled.toISOString().slice(0, 10)})`, at: now } },
       },
-      { new: true, projection: MERCHANT_LICENSE_FIELDS }
+      { returnDocument: "after", projection: MERCHANT_LICENSE_FIELDS }
     ).lean()) || (await UserLicense.findOne({ userId: user._id }).select(MERCHANT_LICENSE_FIELDS).lean());
   return toMerchantDto(lic);
 }
@@ -206,7 +208,7 @@ export async function cancelDeletion(user) {
         $set: { deletion_requested_at: null, deletion_scheduled_for: null, deletion_reason: "" },
         $push: { audit_log: { message: "Deletion request cancelled", at: now } },
       },
-      { new: true, projection: MERCHANT_LICENSE_FIELDS }
+      { returnDocument: "after", projection: MERCHANT_LICENSE_FIELDS }
     ).lean()) || (await UserLicense.findOne({ userId: user._id }).select(MERCHANT_LICENSE_FIELDS).lean());
   return toMerchantDto(lic);
 }

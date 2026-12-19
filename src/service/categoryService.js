@@ -35,7 +35,7 @@ export async function upsertCategory(shopId, body) {
     const doc = await SubCategory.findOneAndUpdate(
       { shopId, keyLower: subCategoryKey(categoryName, input.name) },
       { $set: { categoryName, name: input.name, isCustom: input.isCustom, isDeleted: false } },
-      { upsert: true, new: true, projection: "-_id categoryName name isCustom" }
+      { upsert: true, returnDocument: "after", projection: "-_id categoryName name isCustom" }
     ).lean();
     return { type: "subcategory", ...doc };
   }
@@ -43,7 +43,7 @@ export async function upsertCategory(shopId, body) {
   const doc = await Category.findOneAndUpdate(
     { shopId, nameLower: input.name.toLowerCase() },
     { $set: { name: input.name, isCustom: input.isCustom, isDeleted: false } },
-    { upsert: true, new: true, projection: "-_id name isCustom" }
+    { upsert: true, returnDocument: "after", projection: "-_id name isCustom" }
   ).lean();
   return { type: "category", ...doc };
 }

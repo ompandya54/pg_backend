@@ -25,14 +25,14 @@
     "google-auth-library": "^11.4.1",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1"
   },
   "devDependencies": {
-    "mongodb-memory-server": "^10.4.3"
+    "mongodb-memory-server": "^12.1.0"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": ">=20.19.0"
   }
 }

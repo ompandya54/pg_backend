@@ -281,7 +281,7 @@ export async function upsertProduct(shopId, body) {
 
   const set = buildUpdate(input, existing);
   const updated = await Product.findOneAndUpdate({ _id: existing._id, shopId }, { $set: set }, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
     projection: LIST_PROJECTION,
   }).lean();
@@ -440,7 +440,8 @@ export async function adjustStock(shopId, body) {
           },
         }];
     const before = await Product.findOneAndUpdate({ ...base, "variants._id": vid }, update, {
-      new: false,
+      updatePipeline: true,
+      returnDocument: "before",
       projection: { _id: 1, variants: { $elemMatch: { _id: vid } } },
     }).lean();
     if (!before) throw new AppError(404, "NOT_FOUND", "Product or variant not found");
@@ -450,7 +451,7 @@ export async function adjustStock(shopId, body) {
     const update = absolute
       ? { $set: { stockQty: input.setQty, trackInventory: true } }
       : [{ $set: { stockQty: { $add: [{ $ifNull: ["$stockQty", 0] }, input.changeQty] }, trackInventory: true } }];
-    const before = await Product.findOneAndUpdate(base, update, { new: false, projection: { _id: 1, stockQty: 1 } }).lean();
+    const before = await Product.findOneAndUpdate(base, update, { updatePipeline: true, returnDocument: "before", projection: { _id: 1, stockQty: 1 } }).lean();
     if (!before) throw new AppError(404, "NOT_FOUND", "Product not found");
     productId = before._id;
     previousStock = before.stockQty ?? 0;

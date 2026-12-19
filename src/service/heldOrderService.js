@@ -65,7 +65,7 @@ export async function saveHeldOrder(shopId, body) {
   if (clientId) {
     const saved = await HeldOrder.findOneAndUpdate({ shopId, clientId }, { $set: doc }, {
       upsert: true,
-      new: true,
+      returnDocument: "after",
       projection: LIST_FIELDS,
     }).lean();
     return toDto(saved);

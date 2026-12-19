@@ -330,7 +330,7 @@ function snapshotFilter(shopId, id) {
 export async function setPinned(shopId, id, body = {}) {
   const filter = snapshotFilter(shopId, id);
   const update = typeof body.isPinned === "boolean" ? { $set: { isPinned: body.isPinned } } : [{ $set: { isPinned: { $not: "$isPinned" } } }];
-  const doc = await BackupSnapshot.findOneAndUpdate(filter, update, { new: true, projection: SNAPSHOT_FIELDS }).lean();
+  const doc = await BackupSnapshot.findOneAndUpdate(filter, update, { updatePipeline: true, returnDocument: "after", projection: SNAPSHOT_FIELDS }).lean();
   if (!doc) throw new AppError(404, "NOT_FOUND", "Snapshot not found");
   return snapshotDto(doc);
 }

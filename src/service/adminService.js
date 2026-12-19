@@ -119,7 +119,7 @@ export async function updateUserLicense(userId, body, admin) {
   const lic = await UserLicense.findOneAndUpdate(
     { userId },
     { $set: set, $push: { audit_log: { message: `Admin ${admin?.email || ""}: ${notes.join(", ") || "updated"}`.slice(0, 300), at: now } } },
-    { new: true, runValidators: true, projection: LIST_LICENSE_PROJECTION }
+    { returnDocument: "after", runValidators: true, projection: LIST_LICENSE_PROJECTION }
   ).lean();
   invalidateLicense(userId);
   return { ...toDto(lic), userId: String(lic.userId) };
@@ -148,7 +148,7 @@ export async function approvePayment(paymentId, admin) {
   const payment = await PaymentRequest.findOneAndUpdate(
     { _id: paymentId, status: "pending" },
     { $set: { status: "approved", reviewed_at: now, reviewed_by: admin._id, rejection_reason: "" } },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
 
   if (!payment) {
@@ -186,7 +186,8 @@ export async function approvePayment(paymentId, admin) {
           };
 
     const lic = await UserLicense.findOneAndUpdate({ userId: payment.userId }, [{ $set: stage }], {
-      new: true,
+      updatePipeline: true,
+      returnDocument: "after",
       projection: "plan_type subscription_expires_at is_active",
     }).lean();
     invalidateLicense(payment.userId);
@@ -204,7 +205,7 @@ export async function rejectPayment(paymentId, body, admin) {
   const payment = await PaymentRequest.findOneAndUpdate(
     { _id: paymentId, status: "pending" },
     { $set: { status: "rejected", rejection_reason, reviewed_at: new Date(), reviewed_by: admin._id } },
-    { new: true, projection: "status rejection_reason reviewed_at" }
+    { returnDocument: "after", projection: "status rejection_reason reviewed_at" }
   ).lean();
   if (!payment) {
     const existing = await PaymentRequest.findById(paymentId).select("status").lean();

@@ -78,7 +78,7 @@ export async function ensureShopProfile(shopId, select = "-logoBase64") {
   return ShopProfile.findOneAndUpdate(
     { shopId },
     { $setOnInsert: { shopId } },
-    { upsert: true, new: true, setDefaultsOnInsert: true, projection: select }
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, projection: select }
   ).lean();
 }
 
@@ -98,7 +98,7 @@ export async function saveProfile(shopId, payload) {
   const profile = await ShopProfile.findOneAndUpdate(
     { shopId },
     { $set: update },
-    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true, projection: `${HIDDEN} -logoBase64` }
+    { returnDocument: "after", upsert: true, runValidators: true, setDefaultsOnInsert: true, projection: `${HIDDEN} -logoBase64` }
   ).lean();
   return toDto(profile);
 }

@@ -154,7 +154,7 @@ export async function updateTable(shopId, id, body) {
   const set = applyState(input, current);
   if (!Object.keys(set).length) throw new AppError(400, "VALIDATION_ERROR", "No fields to update");
   const saved = await DiningTable.findOneAndUpdate({ _id: current._id, shopId }, { $set: set, $inc: { rev: 1 } }, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   }).lean();
   return tableDto(saved);
@@ -218,7 +218,7 @@ export async function printKot(shopId, id, body = {}) {
     : base;
 
   const saved = await DiningTable.findOneAndUpdate({ _id: table._id, shopId, rev: table.rev }, { $set: set, $inc: { rev: 1 } }, {
-    new: true,
+    returnDocument: "after",
     projection: SUMMARY_FIELDS,
   }).lean();
   if (!saved) throw new AppError(409, "CONFLICT", "Table was updated by another device. Please retry.");
@@ -292,13 +292,13 @@ export async function mergeTables(shopId, body) {
   }
 
   const target = await DiningTable.findOneAndUpdate({ _id: to._id, shopId, rev: to.rev }, { $set: toSet, $inc: { rev: 1 } }, {
-    new: true,
+    returnDocument: "after",
     projection: SUMMARY_FIELDS + " rev",
   }).lean();
   if (!target) throw new AppError(409, "CONFLICT", "Target table changed. Please retry.");
 
   const source = await DiningTable.findOneAndUpdate({ _id: from._id, shopId, rev: from.rev }, { $set: CLEARED, $inc: { rev: 1 } }, {
-    new: true,
+    returnDocument: "after",
     projection: SUMMARY_FIELDS,
   }).lean();
   if (!source) {
@@ -373,7 +373,7 @@ export async function settleTable(shopId, id, body = {}) {
 
   const sale = await createSale(shopId, saleInput);
   const freed = await DiningTable.findOneAndUpdate({ _id: table._id, shopId }, { $set: CLEARED, $inc: { rev: 1 } }, {
-    new: true,
+    returnDocument: "after",
     projection: SUMMARY_FIELDS,
   }).lean();
   return { sale, table: tableDto(freed, { summary: true }) };

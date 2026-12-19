@@ -105,7 +105,7 @@ async function acceptOrder(shopId, orderId) {
   const order = await IncomingOrder.findOneAndUpdate(
     { _id: orderId, shopId, status: "pending" },
     { $set: { status: "accepted" } },
-    { new: true, projection: LIST_FIELDS }
+    { returnDocument: "after", projection: LIST_FIELDS }
   ).lean();
   if (!order) {
     const existing = await IncomingOrder.findOne({ _id: orderId, shopId }).select("status").lean();
@@ -142,7 +142,7 @@ async function rejectOrder(shopId, orderId) {
   const order = await IncomingOrder.findOneAndUpdate(
     { _id: orderId, shopId, status: "pending" },
     { $set: { status: "rejected" } },
-    { new: true, projection: LIST_FIELDS }
+    { returnDocument: "after", projection: LIST_FIELDS }
   ).lean();
   if (!order) throw new AppError(404, "NOT_FOUND", "Pending order not found");
   return toDto(order);

@@ -145,7 +145,7 @@ export async function addEntry(shopId, body) {
     const saved = await KhataEntry.findOneAndUpdate(
       { shopId, clientId: input.clientId },
       { $set: doc },
-      { upsert: true, new: true, runValidators: true, projection: ENTRY_FIELDS }
+      { upsert: true, returnDocument: "after", runValidators: true, projection: ENTRY_FIELDS }
     ).lean();
     return toDto(saved);
   }
@@ -168,7 +168,7 @@ export async function updateEntry(shopId, id, body) {
   }
   if (!Object.keys(set).length) throw new AppError(400, "VALIDATION_ERROR", "No fields to update");
   const saved = await KhataEntry.findOneAndUpdate({ _id: current._id, shopId }, { $set: set }, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
     projection: ENTRY_FIELDS,
   }).lean();

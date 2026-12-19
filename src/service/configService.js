@@ -17,7 +17,7 @@ export async function getAppControl() {
   const doc = await AppControlConfig.findOneAndUpdate(
     { key: APP_CONTROL_KEY },
     { $setOnInsert: { key: APP_CONTROL_KEY } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
   ).lean();
   cache = publicView(doc);
   cachedAt = Date.now();
@@ -65,7 +65,7 @@ export async function updateAppControl(body) {
   const doc = await AppControlConfig.findOneAndUpdate(
     { key: APP_CONTROL_KEY },
     { $set: update, $setOnInsert: { key: APP_CONTROL_KEY } },
-    { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true }
   ).lean();
   bustAppControlCache();
   return publicView(doc);

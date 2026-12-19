@@ -178,7 +178,7 @@ export async function applyStockDeltas(shopId, deltas, { block = true } = {}) {
     list.map(async (d) => {
       const { filter, update, projection } = stockUpdate(shopId, d, block);
       try {
-        const after = await Product.findOneAndUpdate(filter, update, { new: true, projection }).lean();
+        const after = await Product.findOneAndUpdate(filter, update, { returnDocument: "after", projection }).lean();
         if (!after) return { d, ok: false };
         const newStock = d.variantId ? after.variants?.[0]?.stockQty ?? 0 : after.stockQty ?? 0;
         return { d, ok: true, newStock, previousStock: newStock + d.qty };
@@ -247,7 +247,7 @@ async function nextBillNumber(shopId, date, offset) {
         },
       },
     ],
-    { new: true, projection: { lastBillSequence: 1 } }
+    { updatePipeline: true, returnDocument: "after", projection: { lastBillSequence: 1 } }
   ).lean();
   return formatBillNumber(date, doc.lastBillSequence, offset);
 }
@@ -266,7 +266,7 @@ async function bumpSequencePastExisting(shopId, date, offset) {
         lastBillDateKey: key,
       },
     },
-  ]);
+  ], { updatePipeline: true });
 }
 
 /* ------------------------------- khata ------------------------------- */
@@ -295,7 +295,7 @@ export async function syncBillKhata(shopId, sale, { mayExist = true } = {}) {
   const kept = await KhataEntry.findOneAndUpdate(
     filter,
     { $set: { customerName, customerPhone, customerKey: customerKeyOf(customerName, customerPhone), amount: due, date: sale.date } },
-    { upsert: true, new: true, projection: { _id: 1 } }
+    { upsert: true, returnDocument: "after", projection: { _id: 1 } }
   ).lean();
   if (mayExist) await KhataEntry.deleteMany({ ...filter, _id: { $ne: kept._id } }); // older duplicates
 }
@@ -461,7 +461,7 @@ export async function createSale(shopId, body, opts = {}) {
       const update = { $set: { ...doc, billNumber: input.billNumber || existing.billNumber } };
       if (splitPayments) update.$set.splitPayments = splitPayments;
       else update.$unset = { splitPayments: 1 };
-      saved = await SaleRecord.findOneAndUpdate({ _id: existing._id, shopId }, update, { new: true, projection: "-items -shop" }).lean();
+      saved = await SaleRecord.findOneAndUpdate({ _id: existing._id, shopId }, update, { returnDocument: "after", projection: "-items -shop" }).lean();
     } else {
       if (splitPayments) doc.splitPayments = splitPayments;
       for (let attempt = 0; ; attempt++) {
@@ -558,7 +558,7 @@ export async function updateSalePayment(shopId, id, body) {
   if (splitPayments) update.$set.splitPayments = splitPayments;
   else update.$unset = { splitPayments: 1 }; // switching to a single mode clears old splits
 
-  const saved = await SaleRecord.findOneAndUpdate({ _id: sale._id, shopId }, update, { new: true, projection: "-items -shop" }).lean();
+  const saved = await SaleRecord.findOneAndUpdate({ _id: sale._id, shopId }, update, { returnDocument: "after", projection: "-items -shop" }).lean();
   await syncBillKhata(shopId, saved, { mayExist: true });
   return compact(saved);
 }
