@@ -6,7 +6,8 @@ const backupSnapshotSchema = new mongoose.Schema(
     shopId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     name: { type: String, required: true },
     kind: { type: String, enum: ["manual", "auto", "safety"], default: "manual" },
-    storageType: { type: String, enum: ["s3", "local"], required: true },
+    // "s3" only for records written by the old AWS integration (no longer readable).
+    storageType: { type: String, enum: ["cloudinary", "local", "s3"], required: true },
     storagePath: { type: String, required: true },
     sizeBytes: { type: Number, default: 0 },
     contentHash: { type: String, required: true },

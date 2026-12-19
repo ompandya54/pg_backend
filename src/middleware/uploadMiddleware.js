@@ -14,7 +14,7 @@ export function uploadFolder(req, _res, next) {
   return next();
 }
 
-// Memory storage for both S3 and local disk so magic bytes can be verified before anything is written.
+// Memory storage for both Cloudinary and local disk so magic bytes can be verified before anything is written.
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },

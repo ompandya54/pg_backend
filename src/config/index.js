@@ -34,6 +34,26 @@ if (isProduction && (!process.env.JWT_SECRET || WEAK_SECRETS.has(jwtSecret) || j
 
 const rootDir = path.resolve(import.meta.dirname, "../..");
 
+/** CLOUDINARY_CLOUD_NAME / _API_KEY / _API_SECRET, or a single CLOUDINARY_URL=cloudinary://key:secret@cloud */
+function cloudinaryConfig() {
+  let cloudName = process.env.CLOUDINARY_CLOUD_NAME || "";
+  let apiKey = process.env.CLOUDINARY_API_KEY || "";
+  let apiSecret = process.env.CLOUDINARY_API_SECRET || "";
+  const url = process.env.CLOUDINARY_URL || "";
+  if (url && !(cloudName && apiKey && apiSecret)) {
+    const m = url.match(/^cloudinary:\/\/([^:]+):([^@]+)@([^/?#]+)/);
+    if (m) [, apiKey, apiSecret, cloudName] = m.map(decodeURIComponent);
+  }
+  return {
+    cloudName,
+    apiKey,
+    apiSecret,
+    folder: (process.env.CLOUDINARY_FOLDER || "printigo").replace(/^\/+|\/+$/g, "") || "printigo",
+    // Optional API base override (proxies / tests). Leave empty in production.
+    uploadPrefix: process.env.CLOUDINARY_UPLOAD_PREFIX || "",
+  };
+}
+
 const config = {
   port: int(process.env.PORT, 5000),
   nodeEnv,
@@ -59,12 +79,7 @@ const config = {
     paymentMax: int(process.env.RATE_LIMIT_PAYMENT_MAX, 10),
     webhookMax: int(process.env.RATE_LIMIT_WEBHOOK_MAX, 300),
   },
-  aws: {
-    region: process.env.AWS_REGION || "ap-south-1",
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID || "",
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "",
-    bucket: process.env.AWS_S3_BUCKET || "",
-  },
+  cloudinary: cloudinaryConfig(),
   urbanPiper: {
     apiUrl: process.env.URBANPIPER_API_URL || "https://staging.urbanpiper.com",
     username: process.env.URBANPIPER_USERNAME || "",

@@ -4,16 +4,24 @@ import crypto from "crypto";
 import config from "../config/index.js";
 import { AppError } from "../utils/commonFun.js";
 import { sniffImage } from "../utils/validate.js";
-import { uploadToS3 } from "./awsService.js";
+import logger from "../utils/logger.js";
+import { isCloudinaryConfigured, uploadImage } from "./cloudinaryService.js";
 
-/** Stores an uploaded image in S3 (if configured) or /public/uploads/<folder>. */
+/** Stores an uploaded image in Cloudinary (if configured) or /public/uploads/<folder>. */
 export async function storeImage(file, folder = "uploads") {
   if (!file?.buffer?.length) throw new AppError(400, "MISSING_FILE", "No image file uploaded (field name: image)");
   const kind = sniffImage(file.buffer);
   if (!kind) throw new AppError(400, "INVALID_FILE", "File content is not a valid PNG, JPG, WEBP or GIF image");
 
-  const s3Url = await uploadToS3({ ...file, mimetype: kind.mime }, folder, kind.ext);
-  if (s3Url) return { path: s3Url, storage: "s3", folder, sizeBytes: file.size };
+  if (isCloudinaryConfigured()) {
+    try {
+      const up = await uploadImage(file.buffer, folder);
+      return { path: up.url, storage: "cloudinary", publicId: up.publicId, folder, sizeBytes: file.size };
+    } catch (err) {
+      logger.error("Cloudinary image upload failed", err.message);
+      throw new AppError(502, "UPLOAD_FAILED", "Image upload to cloud storage failed. Please try again.");
+    }
+  }
 
   const name = `${Date.now()}-${crypto.randomBytes(5).toString("hex")}${kind.ext}`;
   const dir = path.join(config.uploadDir, folder);

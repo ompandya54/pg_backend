@@ -20,7 +20,7 @@ import { AppError } from "../utils/commonFun.js";
 import logger from "../utils/logger.js";
 import { isObjectId, parseLimit, toDto } from "../utils/queryHelper.js";
 import { round2, stamp, IST_OFFSET_MIN } from "../utils/billMath.js";
-import { isS3Configured, putPrivateObject, getPrivateObject, deletePrivateObject } from "./awsService.js";
+import { isCloudinaryConfigured, putPrivateFile, getPrivateFile, deletePrivateFile } from "./cloudinaryService.js";
 import { normalizeShopInput } from "./shopService.js";
 import {
   shopToMobile,
@@ -220,9 +220,13 @@ function manifestOf(payload) {
 
 async function storeFile(shopId, name, gzBuffer) {
   const key = `backups/${shopId}/${Date.now()}_${crypto.randomBytes(3).toString("hex")}_${name}`;
-  if (isS3Configured()) {
-    await putPrivateObject(key, gzBuffer, "application/gzip");
-    return { storageType: "s3", storagePath: key };
+  if (isCloudinaryConfigured()) {
+    try {
+      return { storageType: "cloudinary", storagePath: await putPrivateFile(key, gzBuffer) };
+    } catch (err) {
+      // e.g. file over the plan's raw-file size limit: keep the backup on disk rather than lose it.
+      logger.warn("Cloudinary backup upload failed, storing on local disk", err.message);
+    }
   }
   const full = path.join(config.backupDir, String(shopId), path.basename(key));
   await fs.mkdir(path.dirname(full), { recursive: true });
@@ -231,14 +235,16 @@ async function storeFile(shopId, name, gzBuffer) {
 }
 
 async function readFile(snapshot) {
-  if (snapshot.storageType === "s3") return getPrivateObject(snapshot.storagePath);
+  if (snapshot.storageType === "cloudinary") return getPrivateFile(snapshot.storagePath);
+  if (snapshot.storageType === "s3") throw new Error("Legacy S3 backups are no longer available");
   return fs.readFile(snapshot.storagePath);
 }
 
-async function removeFile(snapshot) {
+/** Deletes a snapshot's stored file. Never throws (missing files are fine). */
+export async function removeFile(snapshot) {
   try {
-    if (snapshot.storageType === "s3") await deletePrivateObject(snapshot.storagePath);
-    else await fs.unlink(snapshot.storagePath);
+    if (snapshot.storageType === "cloudinary") await deletePrivateFile(snapshot.storagePath);
+    else if (snapshot.storageType === "local") await fs.unlink(snapshot.storagePath);
   } catch (err) {
     if (err?.code !== "ENOENT") logger.warn("Backup file delete failed", err.message);
   }

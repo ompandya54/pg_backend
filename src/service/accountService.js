@@ -1,4 +1,3 @@
-import fs from "fs/promises";
 import {
   User,
   UserLicense,
@@ -17,8 +16,7 @@ import {
   IncomingOrder,
 } from "../models/index.js";
 import { invalidateLicense } from "./licenseService.js";
-import { isS3Configured, deletePrivateObject } from "./awsService.js";
-import logger from "../utils/logger.js";
+import { removeFile } from "./backupService.js";
 
 /**
  * Permanently removes an account and every piece of shop data it owns.
@@ -47,13 +45,7 @@ export async function wipeAccountData(userId) {
     UserLicense.deleteMany({ userId }),
     PaymentRequest.updateMany({ userId }, { $set: { owner_name: "", shop_name: "", phone_number: "" } }),
   ]);
-  await Promise.all(
-    snapshots.map((s) =>
-      (s.storageType === "s3" && isS3Configured() ? deletePrivateObject(s.storagePath) : fs.unlink(s.storagePath)).catch((err) =>
-        logger.warn("Backup file cleanup failed", err.message)
-      )
-    )
-  );
+  await Promise.all(snapshots.map(removeFile));
   // Deleting the user last also invalidates every token it holds (auth middleware looks the user up).
   await User.deleteOne({ _id: userId });
   invalidateLicense(userId);

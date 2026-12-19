@@ -202,7 +202,7 @@ All reports accept `from`/`to` (default: today in IST).
 
 ## Upload `/upload` (POS)
 
-`POST /image?folder=products|logos|uploads`: `multipart/form-data` with an `image` field (PNG, JPEG, WEBP or GIF, 5 MB max, checked by magic bytes) → `201 { path, storage: "s3"|"local", folder, sizeBytes }` (`path` is the full S3 URL, or `/uploads/<folder>/<file>` when stored locally). Local files are served from `/uploads/...`. Errors: `400 INVALID_FOLDER`, `400 INVALID_FILE`, `400 MISSING_FILE`.
+`POST /image?folder=products|logos|uploads`: `multipart/form-data` with an `image` field (PNG, JPEG, WEBP or GIF, 5 MB max, checked by magic bytes) → `201 { path, storage: "cloudinary"|"local", publicId?, folder, sizeBytes }`. With Cloudinary configured, `path` is the public `https://res.cloudinary.com/...` URL, stored under `<CLOUDINARY_FOLDER>/<folder>`, and `publicId` is the Cloudinary id. Otherwise `path` is `/uploads/<folder>/<file>`, served by this server. Errors: `400 INVALID_FOLDER`, `400 INVALID_FILE`, `400 MISSING_FILE`, `502 UPLOAD_FAILED` (Cloudinary rejected the upload; nothing is stored).
 
 ## Sync `/sync` (POS)
 
@@ -222,6 +222,8 @@ All reports accept `from`/`to` (default: today in IST).
 | `PATCH /snapshots/:id/pin` | `{ isPinned? }` (leave it out to toggle) |
 | `POST /snapshots/:id/restore` | Replaces the shop's data. A **safety snapshot** is taken first. If the restore fails, the previous data is restored automatically → `422 RESTORE_FAILED` (`details.safetySnapshotId`). `500 RESTORE_ROLLBACK_FAILED` means you need to restore that safety snapshot manually. `410 BACKUP_FILE_MISSING`. |
 | `DELETE /snapshots/:id` | `{ id }` |
+
+Storage: with Cloudinary configured, backup files are stored as **private** `raw` files (never publicly reachable) and read back through signed links that expire after 5 minutes. If a Cloudinary upload fails (for example, the file is over the plan's raw-file size limit, 10 MB on the free plan), the backup is kept on the server's disk (`BACKUP_DIR`) instead of being lost. Without Cloudinary, everything goes to `BACKUP_DIR`.
 
 Retention, applied after each upload or restore: the 10 newest snapshots, plus the newest snapshot of each of the last 12 months, plus every pinned snapshot.
 
@@ -256,7 +258,7 @@ Retention, applied after each upload or restore: the 10 newest snapshots, plus t
 `401` UNAUTHORIZED, INVALID_CREDENTIALS, TOKEN_REVOKED, INVALID_GOOGLE_TOKEN, INVALID_WEBHOOK_SECRET
 `402` LICENSE_EXPIRED · `403` FORBIDDEN, ACCOUNT_DISABLED, ACCOUNT_SUSPENDED, CHANNEL_DISABLED, CORS_FORBIDDEN · `404` NOT_FOUND, SHOP_NOT_FOUND · `410` BACKUP_FILE_MISSING
 `409` DUPLICATE_ENTRY, DUPLICATE_TXN_REF, CONFLICT, CLOCK_TAMPERED, INSUFFICIENT_STOCK, TOTAL_MISMATCH, TABLE_EMPTY, TABLE_OCCUPIED, ALREADY_PROCESSED
-`413` PAYLOAD_TOO_LARGE, IMAGE_TOO_LARGE · `422` RESTORE_FAILED · `429` RATE_LIMITED, OTP_RECENTLY_SENT · `500` INTERNAL, GOOGLE_NOT_CONFIGURED, RESTORE_ROLLBACK_FAILED · `502` EMAIL_SEND_FAILED
+`413` PAYLOAD_TOO_LARGE, IMAGE_TOO_LARGE · `422` RESTORE_FAILED · `429` RATE_LIMITED, OTP_RECENTLY_SENT · `500` INTERNAL, GOOGLE_NOT_CONFIGURED, RESTORE_ROLLBACK_FAILED · `502` EMAIL_SEND_FAILED, UPLOAD_FAILED
 
 ## Scripts
 
@@ -265,4 +267,6 @@ Retention, applied after each upload or restore: the 10 newest snapshots, plus t
 | `npm start` / `npm run dev` | Run the server, or run it with watch mode |
 | `npm run seed` | Creates the demo admin `admin@printigo.local / admin1234` and the owner `demo@printigo.local / demo1234`, with a yearly license, products, tables and sample sales. Idempotent. |
 | `npm run migrate:legacy` then `npm run sync-indexes` | One-time upgrade of data written by the old backend |
-| `npm run test:smoke` | 60 end-to-end checks against an in-memory MongoDB (never touches `DATABASE_URI`) |
+| `npm test` | Runs both suites below |
+| `npm run test:smoke` | 60 end-to-end checks against an in-memory MongoDB (never touches `DATABASE_URI` or a real Cloudinary account) |
+| `npm run test:cloudinary` | 8 checks of the Cloudinary integration (real SDK, local HTTPS mock of the Cloudinary API; needs `openssl`) |

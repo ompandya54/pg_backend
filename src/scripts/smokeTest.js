@@ -17,7 +17,11 @@ Object.assign(process.env, {
   BACKUP_DIR: path.join(tmp, "backups"),
   ZEPTO_API_KEY: "",
   GOOGLE_CLIENT_ID: "",
-  AWS_S3_BUCKET: "",
+  // Never touch a real Cloudinary account from tests (dotenv does not override these).
+  CLOUDINARY_URL: "",
+  CLOUDINARY_CLOUD_NAME: "",
+  CLOUDINARY_API_KEY: "",
+  CLOUDINARY_API_SECRET: "",
   JWT_SECRET: "smoke_test_secret_that_is_long_enough_123",
 });
 
