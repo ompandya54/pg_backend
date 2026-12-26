@@ -1,11 +1,22 @@
 # Printigo API
 
-Base URL: `http://<host>:<PORT>/api/v1`. All request and response bodies are JSON unless noted otherwise.
+Base URL (live): `https://printigo-backend.onrender.com/api/v1`. Local: `http://localhost:<PORT>/api/v1`.
+All request and response bodies are JSON unless noted otherwise.
 
 ```
 Success: { "success": true,  "message": "...", "data": <payload> }
 Error:   { "success": false, "code": "UPPER_SNAKE", "message": "...", "details": <any|null> }
 ```
+
+## Integrating the app (quick start)
+
+1. **Sign up / sign in**: `POST /auth/register` → the user receives a 6-digit **OTP by email** (no verification link) → `POST /auth/verify-otp` → `{ token, user }`. Google: send the Google ID token to `POST /auth/google`.
+2. **Store the token** securely and send `Authorization: Bearer <token>` on every call. On `401` (`UNAUTHORIZED`, `TOKEN_REVOKED`) log the user out. After `POST /auth/change-password`, replace the stored token with the new one.
+3. **On app start**: `GET /config/app-control` (maintenance, force update, prices) and `POST /license/ping` (plan, expiry, server time). Send header `x-device-time` with the device's current time.
+4. **Branch on `code`, not `message`**: `402 LICENSE_EXPIRED` → paywall, `403 ACCOUNT_SUSPENDED` → suspended screen, `409 CLOCK_TAMPERED` → ask the user to fix the date/time, `429` → retry later. Show `message` to the user.
+5. **Offline-first data**: keep using local SQLite and sync with `GET /sync/pull` and `POST /sync/push` (see Sync). Always send a stable `clientId` (the local id), so retries never create duplicates.
+6. **Timeouts**: on Render's free plan the server sleeps after 15 minutes of no traffic, and the first request can take 30–60 s. Use a 60 s timeout and show a loading state.
+7. **Uploads**: images are `multipart/form-data` with field name `image`. Backup snapshot uploads send the raw file body with `Content-Type: application/gzip` (or `application/json`).
 
 ## Conventions
 
@@ -19,6 +30,7 @@ Error:   { "success": false, "code": "UPPER_SNAKE", "message": "...", "details":
 | Idempotency | Writes keyed by `clientId` (alias `id`) are upserts, so resending the same `clientId` never creates a duplicate. |
 | Field names | camelCase and the mobile snake_case aliases are both accepted (`customer_name`, `tax_rate`, `payment_mode`…). Unknown fields are ignored. |
 | Dates | ISO-8601. Report and sales `from`/`to` accept `YYYY-MM-DD`, interpreted in IST (+05:30) unless `tzOffsetMinutes` is given. |
+| CORS | Native apps (no `Origin`) and the desktop app (`tauri://localhost`, `http(s)://tauri.localhost`) are always allowed; browsers need their origin in `CORS_ORIGIN`. Optional header `x-platform: desktop\|mobile`. |
 | Body limit | 5 MB JSON (`JSON_LIMIT`). Backup uploads use their own limit (`BACKUP_UPLOAD_LIMIT`, default 50 MB). Exceeding a limit returns `413 PAYLOAD_TOO_LARGE`. |
 | Rate limits | `/auth/*` 50 requests per 15 min per IP, `POST /payments/requests` 10 per 15 min, webhook 300 per 15 min. Exceeding a limit returns `429 RATE_LIMITED`. |
 | Compression | gzip for responses over 1 KB. |
@@ -209,7 +221,14 @@ All reports accept `from`/`to` (default: today in IST).
 | Method & path | Notes |
 | --- | --- |
 | `GET /pull?since=<ISO>&limit=500` | `deleted` may contain `{ entity: "sale", id: "*" }` after a "clear sales history" (delete all local sales). Returns `{ products, sales, khata, tables, heldOrders, categories, subcategories, deleted: [{ entity, id, clientId, deletedAt }], syncTime, nextCursor }`. When `nextCursor` is set, call again with `?cursor=` (no `since`). When it is `null`, store `syncTime` as the next `since`. Leave out `since` for a full pull. Max 1000 rows per entity per page. Products never include images. |
-| `POST /push` | `{ products, sales\|sales_records, khata\|khata_entries, tables\|dining_tables, heldOrders\|held_orders, deleted: [{ entity, id\|clientId }] }`, max 500 per list, mobile or server shapes → per-entity `{ inserted, updated, failed }`, plus `invalid`, `deleted` and `serverTime`. This is **import mode**: no stock or khata side effects (the device already applied them). |
+| `POST /push` | `{ products, sales\|sales_records, khata\|khata_entries, tables\|dining_tables, heldOrders\|held_orders, stockMovements, deleted: [{ entity, id\|clientId }] }`, max 500 per list, mobile or server shapes → per-entity `{ inserted, updated, failed }`, plus `invalid`, `deleted` and `serverTime`. This is **import mode**: no stock or khata side effects (the device already applied them). |
+
+Multi-device rules for `POST /sync/push` (desktop + mobile working offline on one shop):
+
+- **Stock travels as deltas.** Send `stockMovements: [{ clientId, productId, variantId?, changeQty (±), reason (sale\|restock\|adjustment\|damage\|return\|import\|void), note?, referenceId?, createdAt? }]` (`productId`/`variantId` accept the server id or the device clientId). Each one is applied once per `clientId`, so retries are safe and two devices selling offline never overwrite each other → `stockMovements: { applied, duplicate, skipped (unknown or untracked product), invalid }`. Push a product **without `stockQty`** to edit it without touching its server stock; send `stockQty` only for a new product or a deliberate stock count.
+- **Sales are identified by `clientId`.** A new sale whose `billNumber` already belongs to another sale (two devices offline on the same day, or the same `DDMM` a year later) is stored as `<billNumber>-2`, `-3`… and reported in `sales.renamed: [{ clientId, from, billNumber }]`: update the local copy. A sale already on the server keeps its server number on replays.
+- Push first, then pull. When applying pulled products, add back the device's own stock movements that are still unpushed.
+- Shop profile and categories are not part of `push`: use `PUT /shop/profile` and `POST`/`DELETE /categories` (both appear in `pull`).
 
 ## Backup `/backup` (Auth. Write operations also need a license.)
 

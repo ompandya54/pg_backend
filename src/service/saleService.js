@@ -591,26 +591,79 @@ export async function voidSale(shopId, id) {
  * Sync/import mode: stores client-computed records as-is (no stock, no khata
  * side-effects — the device already applied them). Upserts by billNumber.
  */
+/**
+ * Sync import (no stock/khata side effects). A sale is identified by its device
+ * `clientId` (legacy rows without one: by `billNumber`).
+ *
+ * Bill numbers are allocated offline on each device (`<DD><MM><seq>`), so two
+ * devices — or the same day a year later — can produce the same number. A new
+ * sale whose number already belongs to a *different* sale is stored as
+ * `<billNumber>-2`, `-3`, … and listed in `renamed` so the device can update its
+ * copy. A sale already on the server keeps the number the server gave it.
+ */
 export async function importSaleDocs(shopId, docs) {
-  if (!docs.length) return { inserted: 0, updated: 0, failed: [] };
-  const ops = docs.map(({ _id, ...d }) => ({
-    updateOne: {
-      filter: { shopId, billNumber: d.billNumber },
-      update: _id ? { $set: { ...d, shopId }, $setOnInsert: { _id } } : { $set: { ...d, shopId } },
-      upsert: true,
-    },
-  }));
+  const out = { inserted: 0, updated: 0, failed: [], renamed: [] };
+  if (!docs.length) return out;
+
+  const clientIds = docs.map((d) => d.clientId).filter(Boolean);
+  const existing = await SaleRecord.find({ shopId, $or: [{ clientId: { $in: clientIds } }, { billNumber: { $in: docs.map((d) => d.billNumber) } }] })
+    .select("_id clientId billNumber")
+    .lean();
+  const byClient = new Map(existing.filter((e) => e.clientId).map((e) => [e.clientId, e]));
+  const owners = new Map(existing.map((e) => [e.billNumber, e]));
+
+  // Which incoming *new* sales collide with another sale's bill number (or with each other)?
+  const taken = new Set(existing.map((e) => e.billNumber));
+  const claimedInBatch = new Set();
+  const planned = docs.map((d) => {
+    if (!d.clientId) return { d, billNumber: d.billNumber, legacy: true };
+    const mine = byClient.get(d.clientId);
+    if (mine) return { d, billNumber: mine.billNumber };
+    const owner = owners.get(d.billNumber);
+    // `owner` cannot be this sale (its clientId would have matched above), so any owner is a clash.
+    const clash = Boolean(owner) || claimedInBatch.has(d.billNumber);
+    claimedInBatch.add(d.billNumber);
+    return { d, billNumber: d.billNumber, clash };
+  });
+
+  const clashes = planned.filter((p) => p.clash);
+  if (clashes.length) {
+    const bases = [...new Set(clashes.map((p) => p.d.billNumber))];
+    const suffixed = await SaleRecord.find({ shopId, billNumber: { $regex: `^(${bases.map(escapeRegex).join("|")})-\\d+$` } })
+      .select("-_id billNumber")
+      .lean();
+    for (const r of suffixed) taken.add(r.billNumber);
+    for (const p of planned) if (!p.clash) taken.add(p.billNumber);
+    for (const p of clashes) {
+      let n = 2;
+      while (taken.has(`${p.d.billNumber}-${n}`)) n++;
+      p.billNumber = `${p.d.billNumber}-${n}`;
+      taken.add(p.billNumber);
+    }
+  }
+
+  const ops = planned.map(({ d: { _id, ...d }, billNumber, legacy }) => {
+    const set = { ...d, billNumber, shopId };
+    const filter = legacy ? { shopId, billNumber } : { shopId, clientId: d.clientId };
+    return { updateOne: { filter, update: _id ? { $set: set, $setOnInsert: { _id } } : { $set: set }, upsert: true } };
+  });
+  for (const p of planned) {
+    if (p.d.clientId && p.billNumber !== p.d.billNumber) out.renamed.push({ clientId: p.d.clientId, from: p.d.billNumber, billNumber: p.billNumber });
+  }
+
   try {
     const res = await SaleRecord.bulkWrite(ops, { ordered: false });
-    return { inserted: res.upsertedCount, updated: res.matchedCount, failed: [] };
+    out.inserted = res.upsertedCount;
+    out.updated = res.matchedCount;
   } catch (err) {
     const res = err.result || {};
-    return {
-      inserted: res.upsertedCount ?? 0,
-      updated: res.matchedCount ?? 0,
-      failed: (err.writeErrors || []).slice(0, 50).map((we) => ({ billNumber: docs[we.index]?.billNumber, message: we.errmsg })),
-    };
+    out.inserted = res.upsertedCount ?? 0;
+    out.updated = res.matchedCount ?? 0;
+    out.failed = (err.writeErrors || []).slice(0, 50).map((we) => ({ billNumber: planned[we.index]?.billNumber, message: we.errmsg }));
+    const failedIdx = new Set((err.writeErrors || []).map((we) => we.index));
+    out.renamed = out.renamed.filter((r) => !failedIdx.has(planned.findIndex((p) => p.d.clientId === r.clientId)));
   }
+  return out;
 }
 
 

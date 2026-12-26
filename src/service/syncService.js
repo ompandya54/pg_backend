@@ -12,7 +12,7 @@ import {
 } from "../models/index.js";
 import { AppError } from "../utils/commonFun.js";
 import { isObjectId } from "../utils/queryHelper.js";
-import { productDto, batchUpsertProducts } from "./productService.js";
+import { productDto, batchUpsertProducts, applyStockDeltas } from "./productService.js";
 import { saleDto, importSaleDocs } from "./saleService.js";
 import { tableDto } from "./tableService.js";
 import { saleFromMobile, khataFromMobile, tableFromMobile, heldFromMobile } from "./mobileMapper.js";
@@ -154,7 +154,8 @@ const DELETE_TARGETS = {
 /**
  * Applies a device batch in "import" mode: records are stored as the device
  * computed them (no stock or khata side-effects — the device already applied those).
- * Body: { products, sales, khata, tables, heldOrders, deleted: [{ entity, id|clientId }] } (mobile or server shapes).
+ * Body: { products, sales, khata, tables, heldOrders, stockMovements, deleted: [{ entity, id|clientId }] } (mobile or server shapes).
+ * Products sent without `stockQty` keep their server stock; stock changes travel as `stockMovements` deltas.
  */
 export async function push(shopId, body = {}) {
   const result = {};
@@ -168,8 +169,12 @@ export async function push(shopId, body = {}) {
   const sales = convert(capped(body.sales ?? body.sales_records, "sales"), (raw) => saleFromMobile(raw));
   if (sales.docs.length || sales.invalid) {
     const r = await importSaleDocs(shopId, sales.docs);
-    result.sales = { inserted: r.inserted, updated: r.updated, failed: r.failed.length + sales.invalid };
+    result.sales = { inserted: r.inserted, updated: r.updated, failed: r.failed.length + sales.invalid, renamed: r.renamed };
   }
+
+  // Offline stock changes as deltas (after products, so newly pushed products resolve).
+  const movements = capped(body.stockMovements ?? body.stock_movements, "stockMovements");
+  if (movements.length) result.stockMovements = await applyStockDeltas(shopId, movements);
 
   const khata = convert(capped(body.khata ?? body.khata_entries, "khata"), (raw) => khataFromMobile(raw));
   if (khata.docs.length || khata.invalid) {

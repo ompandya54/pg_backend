@@ -114,6 +114,20 @@ await test("public app-control config has mobile defaults (INR + USD)", async ()
   assert.equal(d.default_trial_days, 7);
   noKeys(d, ["_id", "key", "__v"], "app-control");
 });
+await test("CORS: desktop (Tauri) origins and x-platform allowed, unknown origins refused", async () => {
+  for (const origin of ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]) {
+    const res = await fetch(BASE + "/health", {
+      method: "OPTIONS",
+      headers: { Origin: origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,x-device-time,x-platform" },
+    });
+    assert.equal(res.status, 204, origin);
+    assert.equal(res.headers.get("access-control-allow-origin"), origin);
+    assert.match(res.headers.get("access-control-allow-headers"), /x-platform/);
+  }
+  const bad = await fetch(BASE + "/health", { headers: { Origin: "https://evil.example" } });
+  assert.equal(bad.status, 403);
+  assert.equal((await bad.json()).code, "CORS_FORBIDDEN");
+});
 await test("unknown route → 404 envelope", async () => fail(await api("GET", "/nope"), 404, "NOT_FOUND"));
 
 section("Auth");
@@ -739,6 +753,62 @@ await test("pull (paged delta) and push (import mode)", async () => {
   assert.ok(delta.sales.some((s) => s.billNumber === "SYNC-1"));
   assert.ok(delta.deleted.some((d) => d.entity === "heldOrder" && d.clientId === "held_1"));
   assert.equal(delta.nextCursor, null);
+});
+
+await test("sync push: same offline bill number from two devices → renamed, never overwritten; replay is idempotent", async () => {
+  const shopId = (await User.findOne({ email: "owner@test.com" }))._id;
+  const sale = (id, total) => ({ id, billNumber: "DUP-1", date: new Date().toISOString(), items: [{ name: "X", quantity: 1, price: total }], subtotal: total, taxAmount: 0, discountAmount: 0, grandTotal: total, paymentMode: "Cash" });
+  const a = ok(await api("POST", "/sync/push", { token: owner, body: { sales: [sale("dev_a_sale", 10)] } }));
+  assert.equal(a.sales.inserted, 1);
+  assert.deepEqual(a.sales.renamed, []);
+  const b = ok(await api("POST", "/sync/push", { token: owner, body: { sales: [sale("dev_b_sale", 20)] } }));
+  assert.equal(b.sales.inserted, 1);
+  assert.deepEqual(b.sales.renamed, [{ clientId: "dev_b_sale", from: "DUP-1", billNumber: "DUP-1-2" }]);
+  // Device B retries with its original number: still one sale, server number kept and reported again.
+  const replay = ok(await api("POST", "/sync/push", { token: owner, body: { sales: [sale("dev_b_sale", 20)] } }));
+  assert.equal(replay.sales.inserted, 0);
+  assert.equal(replay.sales.updated, 1);
+  assert.equal(replay.sales.renamed[0].billNumber, "DUP-1-2");
+  // Two new sales with one number in a single batch.
+  const c = ok(await api("POST", "/sync/push", { token: owner, body: { sales: [{ ...sale("dev_c1", 1), billNumber: "DUP-2" }, { ...sale("dev_c2", 2), billNumber: "DUP-2" }] } }));
+  assert.equal(c.sales.inserted, 2);
+  assert.deepEqual(c.sales.renamed.map((r) => r.billNumber), ["DUP-2-2"]);
+  const rows = await SaleRecord.find({ shopId, billNumber: /^DUP-/ }).select("billNumber clientId grandTotal").lean();
+  assert.equal(rows.length, 4);
+  assert.equal(rows.find((r) => r.clientId === "dev_a_sale").grandTotal, 10, "device A's sale untouched");
+});
+await test("sync push: offline stock deltas from two devices add up; retries never double-apply", async () => {
+  const shopId = (await User.findOne({ email: "owner@test.com" }))._id;
+  ok(await api("POST", "/sync/push", { token: owner, body: { products: [{ id: "prod_delta", name: "Delta", price: 5, stockQty: 10, trackInventory: true, variants: [{ id: "var_delta", name: "L", price: 6, stockQty: 4 }] }] } }));
+  const since = new Date().toISOString();
+  await new Promise((r) => setTimeout(r, 5));
+  const devA = [{ clientId: "mv_a1", productId: "prod_delta", changeQty: -2, reason: "sale", referenceId: "dev_a_sale" }];
+  const devB = [
+    { clientId: "mv_b1", productId: "prod_delta", changeQty: -3, reason: "sale" },
+    { clientId: "mv_b2", productId: "prod_delta", variantId: "var_delta", changeQty: -1, reason: "sale" },
+    { clientId: "mv_bad", productId: "nope", changeQty: -1 },
+    { clientId: "mv_zero", productId: "prod_delta", changeQty: 0 },
+  ];
+  const ra = ok(await api("POST", "/sync/push", { token: owner, body: { stockMovements: devA } }));
+  assert.deepEqual(ra.stockMovements, { applied: 1, duplicate: 0, skipped: 0, invalid: 0 });
+  const rb = ok(await api("POST", "/sync/push", { token: owner, body: { stockMovements: devB } }));
+  assert.deepEqual(rb.stockMovements, { applied: 2, duplicate: 0, skipped: 1, invalid: 1 });
+  const again = ok(await api("POST", "/sync/push", { token: owner, body: { stockMovements: [...devA, ...devB] } }));
+  assert.equal(again.stockMovements.applied, 0);
+  assert.equal(again.stockMovements.duplicate, 3);
+  // A product edit pushed without stockQty keeps the server stock.
+  ok(await api("POST", "/sync/push", { token: owner, body: { products: [{ id: "prod_delta", name: "Delta 2", price: 5, variants: [{ id: "var_delta", name: "L", price: 6 }] }] } }));
+  const p = await Product.findOne({ shopId, clientId: "prod_delta" }).lean();
+  assert.equal(p.stockQty, 5);
+  assert.equal(p.variants[0].stockQty, 3);
+  assert.equal(p.name, "Delta 2");
+  const pull = ok(await api("GET", `/sync/pull?since=${encodeURIComponent(since)}`, { token: owner }));
+  assert.equal(pull.products.find((x) => x.clientId === "prod_delta").stockQty, 5, "other devices see the new stock");
+  const moves = ok(await api("GET", `/products/${p._id}/movements`, { token: owner }));
+  assert.equal(moves.items.length, 3);
+  const first = moves.items.find((m) => m.changeQty === -2);
+  assert.equal(first.previousStock, 10);
+  assert.equal(first.newStock, 8);
 });
 
 section("Backup & restore");

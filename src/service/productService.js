@@ -494,3 +494,142 @@ export async function listStockMovements(shopId, productId, q = {}) {
   const rows = await StockMovement.find(query).select("-__v -shopId -updatedAt").sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
   return pageOf(rows, limit, "createdAt", movementDto);
 }
+
+/* ------------------------- sync: offline stock deltas ------------------------- */
+
+const DELTA_REASONS = new Set(["sale", "restock", "adjustment", "damage", "return", "import", "void"]);
+
+function variantMap(vid, delta) {
+  return {
+    $map: {
+      input: "$variants",
+      as: "v",
+      in: {
+        $cond: [
+          { $eq: ["$$v._id", vid] },
+          { $mergeObjects: ["$$v", { stockQty: { $add: [{ $ifNull: ["$$v.stockQty", 0] }, delta] } }] },
+          "$$v",
+        ],
+      },
+    },
+  };
+}
+
+/**
+ * `/sync/push` `stockMovements`: stock changes recorded offline by a device
+ * (sales, restocks, adjustments…), applied as **deltas** so two devices selling
+ * offline never overwrite each other's stock. Each movement carries the device
+ * `clientId`; a retried push never applies the same movement twice.
+ *
+ * Row: { clientId|id, productId (server id | clientId), variantId? (server id | clientId),
+ *        changeQty (±), reason?, note?, referenceId?, createdAt? }
+ * Cost: 1 read of movements + 1 read of products + 2 bulk writes, whatever the batch size.
+ */
+export async function applyStockDeltas(shopId, rows) {
+  const out = { applied: 0, duplicate: 0, skipped: 0, invalid: 0 };
+  const byClient = new Map();
+  for (const r of rows) {
+    const clientId = r?.clientId ?? r?.id;
+    const productRef = r?.productId ?? r?.product_id;
+    const changeQty = Number(r?.changeQty ?? r?.change_qty);
+    if (!clientId || !productRef || !Number.isFinite(changeQty) || changeQty === 0 || Math.abs(changeQty) > 1e9) {
+      out.invalid++;
+      continue;
+    }
+    const createdAt = r?.createdAt ? new Date(r.createdAt) : new Date();
+    byClient.set(String(clientId).slice(0, 64), {
+      clientId: String(clientId).slice(0, 64),
+      productRef: String(productRef).slice(0, 64),
+      variantRef: r?.variantId ?? r?.variant_id ? String(r.variantId ?? r.variant_id).slice(0, 64) : null,
+      changeQty,
+      reason: DELTA_REASONS.has(r?.reason) ? r.reason : "adjustment",
+      note: String(r?.note ?? "").slice(0, 200),
+      referenceId: String(r?.referenceId ?? r?.reference_id ?? "").slice(0, 64),
+      createdAt: Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
+    });
+  }
+  if (!byClient.size) return out;
+
+  const seen = await StockMovement.find({ shopId, clientId: { $in: [...byClient.keys()] } }).select("clientId").lean();
+  for (const m of seen) byClient.delete(m.clientId);
+  out.duplicate = seen.length;
+  if (!byClient.size) return out;
+
+  const refs = [...new Set([...byClient.values()].map((m) => m.productRef))];
+  const products = await Product.find({ shopId, $or: [{ _id: { $in: refs.filter(isObjectId) } }, { clientId: { $in: refs } }] })
+    .select("_id clientId trackInventory stockQty variants._id variants.clientId variants.stockQty")
+    .lean();
+  const find = (ref) => products.find((p) => String(p._id) === ref || p.clientId === ref);
+
+  // Resolve targets and running stock (for previousStock / newStock on the movement record).
+  const running = new Map();
+  const movements = [];
+  for (const m of byClient.values()) {
+    const p = find(m.productRef);
+    const v = m.variantRef ? (p?.variants || []).find((x) => String(x._id) === m.variantRef || x.clientId === m.variantRef) : null;
+    const variantTracked = v && typeof v.stockQty === "number";
+    if (!p || (!variantTracked && !p.trackInventory)) {
+      out.skipped++;
+      continue;
+    }
+    const key = variantTracked ? `${p._id}|${v._id}` : `${p._id}|`;
+    const before = running.has(key) ? running.get(key) : (variantTracked ? v.stockQty : p.stockQty ?? 0);
+    running.set(key, before + m.changeQty);
+    movements.push({
+      key,
+      productId: p._id,
+      variantId: variantTracked ? v._id : null,
+      doc: {
+        shopId,
+        productId: p._id,
+        variantId: variantTracked ? String(v._id) : null,
+        changeQty: m.changeQty,
+        previousStock: before,
+        newStock: before + m.changeQty,
+        reason: m.reason,
+        referenceId: m.referenceId,
+        note: m.note,
+        clientId: m.clientId,
+        createdAt: m.createdAt,
+        updatedAt: new Date(),
+      },
+    });
+  }
+  if (!movements.length) return out;
+
+  // Claim each movement first (upsert on clientId); only newly claimed ones change stock.
+  const claim = await StockMovement.collection.bulkWrite(
+    movements.map((m) => ({ updateOne: { filter: { shopId, clientId: m.doc.clientId }, update: { $setOnInsert: m.doc }, upsert: true } })),
+    { ordered: false }
+  ).catch((err) => {
+    // Duplicate-key races (another push claimed the same movement) are expected; anything else is not.
+    if (!err.result || (err.writeErrors || []).some((we) => we.code !== 11000)) throw err;
+    return err.result;
+  });
+  const claimed = new Set(Object.keys(claim.upsertedIds || {}).map(Number));
+  out.duplicate += movements.length - claimed.size;
+
+  const totals = new Map();
+  movements.forEach((m, i) => {
+    if (!claimed.has(i)) return;
+    const t0 = totals.get(m.key) ?? { productId: m.productId, variantId: m.variantId, delta: 0 };
+    t0.delta += m.doc.changeQty;
+    totals.set(m.key, t0);
+    out.applied++;
+  });
+  if (!totals.size) return out;
+
+  const now = new Date();
+  await Product.collection.bulkWrite(
+    [...totals.values()].map(({ productId, variantId, delta }) => ({
+      updateOne: {
+        filter: { _id: productId, shopId },
+        update: variantId
+          ? [{ $set: { variants: variantMap(variantId, delta), updatedAt: now } }]
+          : [{ $set: { stockQty: { $add: [{ $ifNull: ["$stockQty", 0] }, delta] }, updatedAt: now } }],
+      },
+    })),
+    { ordered: false }
+  );
+  return out;
+}
